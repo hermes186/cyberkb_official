@@ -1,34 +1,21 @@
-# CyberKB 发布、安装与人工操作手册
+# CyberKB — Release, Installation & Operations Manual
 
-本文件只记录人工发布/安装/回滚操作与验收命令，**不新增任何服务端行为**，也不由测试或
-CI 自动执行。命令中的 `<owner>`、`<image>`、`<u3-cyberkb>`、`<kb_version>`、`<previous>`、
-`<commit12>`、`<digest>`、`<bucket>`、`<altare-host>` 由操作者替换；所有凭据只从环境变量
-或密码管理器读取，不写进命令行参数、README、脚本或 shell 历史。
+This document covers manual release, installation, rollback, and acceptance verification steps. It **introduces no new server behavior** and is not executed automatically by tests or CI. Replace placeholders (`<owner>`, `<image>`, `<u3-cyberkb>`, `<kb_version>`, `<previous>`, `<commit12>`, `<digest>`, `<bucket>`, `<altare-host>`) with your actual values. Always read credentials from environment variables or a password manager; never embed secrets in CLI arguments, READMEs, scripts, or shell history.
 
-> **执行方式**：控制台操作（Altare App 管理、U3 分片上传、镜像仓库认证等）与命令行步骤均由
-> 部署操作者按本清单执行；推送镜像、删除旧包或 staging 等不可逆操作前请做好确认与备份。
+> **Execution Mode:** All console actions (Altare App management, U3 multipart uploads, registry authentication) and CLI commands are performed manually by the deployment operator. Confirm and back up before irreversible actions such as pushing images or deleting old packages/staging archives.
 
-## 首次部署前置确认（人工逐项确认）
+## Pre-Deployment Checklist (Verify Manually)
 
-1. **Altare 节点与 App**：能创建 `linux/amd64`、单副本、常驻的 Docker App；能注入
-   `KB_AUTH_TOKEN`、`SILICONFLOW_API_KEY`、`KB_DATA_DIR=/data/kb`、可选 `KB_PORT=8080`；
-   能把持久卷挂到 `/data/kb`；ARTEX 能访问该 App 地址。跨公网时必须由 Altare 平台或
-   前置反向代理提供 HTTPS，裸 HTTP 不允许携带 Bearer token。
-2. **运行时卷语义**：U3 下 `<u3-cyberkb>/runtime` 必须是支持 POSIX 原子重命名
-   （`os.replace`）、`fsync` 和只读挂载的持久卷。如果 U3 只有 S3 对象接口，它只能用于
-   staging，不能直接当运行时 `/data/kb`；此时运行时改用一块满足上述语义的持久卷。
-3. **镜像引用方式二选一**，首次部署前定死并记入发布记录：
-   - **A（默认）**：私有 GHCR 包 `ghcr.io/<owner>/cyberkb`，操作者手动 push，Altare 用
-     digest 拉取；需在 Altare 一次性配置 registry 拉取凭据。
-   - **B（Altare 无法拉外部 registry 时）**：使用平台 Git/源码构建，仓库 URL、commit、
-     Dockerfile 路径 `Dockerfile`、构建上下文 `.`、平台 `linux/amd64`；无 registry
-     push 步骤，以平台返回的构建版本作为不可变引用。
-4. **U3 目录**：在卷根 `<u3-cyberkb>` 下预先建 `runtime/` 与 `staging/`；staging 按
-   `<kb_version>/` 分目录。上传通道在下面“索引包传输”中按 U3 实际能力二选一。
+1. **Altare Node & App:** Supports a single-replica, persistent `linux/amd64` Docker App; supports injecting `KB_AUTH_TOKEN`, `SILICONFLOW_API_KEY`, `KB_DATA_DIR=/data/kb`, and optional `KB_PORT=8080`; can mount a persistent volume at `/data/kb`; reachable by ARTEX. Traffic across the public internet must use HTTPS via Altare or a reverse proxy — never send Bearer tokens over plain HTTP.
+2. **Runtime Volume Semantics:** `<u3-cyberkb>/runtime` must be a persistent volume supporting POSIX atomic rename (`os.replace`), `fsync`, and read-only mounting. If U3 only exposes an S3 object API, use it only for `staging/`, not for runtime `/data/kb`.
+3. **Container Image Reference Strategy (pick one before first deploy):**
+   - **Option A (Default):** Private GHCR package `ghcr.io/<owner>/cyberkb`, pushed manually by the operator and pulled by Altare via digest (requires one-time registry pull credentials in Altare).
+   - **Option B (If Altare cannot pull external registries):** Platform Git/source build using repo URL, commit, `Dockerfile`, build context `.`, and platform `linux/amd64`. Record the platform's immutable build version as the image reference.
+4. **U3 Directory Layout:** Pre-create `runtime/` and `staging/` under `<u3-cyberkb>`. Organize staging by `<kb_version>/`.
 
-### Altare App 配置示例
+### Altare App Configuration Example
 
-环境变量（凭据值只从密码管理器/环境变量注入，本文用占位符）：
+Environment variables (inject secrets from a password manager / platform secret store):
 
 ```text
 KB_DATA_DIR=/data/kb
@@ -37,10 +24,10 @@ KB_AUTH_TOKEN=<32+ character random token>
 SILICONFLOW_API_KEY=<SiliconFlow API key>
 ```
 
-只读挂载与端口（示例，字段名按 Altare 控制台实际 UI 填写）：
+Read-only mount and port example (adjust field names to match the Altare UI):
 
 ```yaml
-image: ghcr.io/<owner>/cyberkb@sha256:<digest>   # 或方式 B 的平台不可变构建版本
+image: ghcr.io/<owner>/cyberkb@sha256:<digest>   # or immutable build ID for Option B
 platform: linux/amd64
 replicas: 1
 port: 8080
@@ -55,40 +42,29 @@ volumes:
     read_only: true
 ```
 
-服务容器只挂 `<u3-cyberkb>/runtime` → `/data/kb:ro`；不挂 staging、不挂 Drive、不挂 Google
-Drive 凭据。镜像入口固定为 `cyberkb serve`，默认以 UID 10001 运行，暴露 8080，
-`HEALTHCHECK` 访问 `/healthz`。
+Mount **only** `<u3-cyberkb>/runtime` → `/data/kb:ro` on the service container. Never mount `staging/`, Google Drive, or Drive credentials. The image entrypoint is fixed to `cyberkb serve`, runs as UID `10001`, exposes port `8080`, and defines a `HEALTHCHECK` against `/healthz`.
 
-## 1. 镜像发布（`Dockerfile` → Altare）
+## 1. Publishing the Image (`Dockerfile` → Altare)
 
-1. 只在干净 commit 上发布：`git status --porcelain` 必须为空；用
-   `git rev-parse --short=12 HEAD` 得到 `<commit12>`，镜像 tag 固定为 `sha-<commit12>`。
-   同一 tag 不重复推送不同内容，不使用 `:latest` 作为 Altare 的引用。
-2. 由操作者手动登录镜像仓库，令牌从环境变量/密码管理器通过 `--password-stdin` 传入，例如
-   `printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u <owner> --password-stdin`；不要把
-   令牌写在命令参数或命令记录里。
-3. 操作者手动构建并推送：
+1. Build only from a clean commit: `git status --porcelain` must be empty. Compute `<commit12>` with `git rev-parse --short=12 HEAD` and tag the image as `sha-<commit12>`. Never overwrite a published tag or deploy `:latest`.
+2. Authenticate manually with the token passed via `--password-stdin`:
+   `printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u <owner> --password-stdin`.
+3. Build and push:
 
    ```bash
    docker buildx build --platform linux/amd64 \
      -t ghcr.io/<owner>/cyberkb:sha-<commit12> --push .
    ```
 
-   CI 不在本轮范围；本地 `docker build` 只做验证，不替代这一步。push 前请先确认目标仓库与 tag。
-4. 记录 digest 并固定引用：`docker buildx imagetools inspect
-   ghcr.io/<owner>/cyberkb:sha-<commit12>`，把 Altare App 的镜像字段填为
-   `ghcr.io/<owner>/cyberkb@sha256:<digest>`；发布记录登记 commit、tag、digest、操作时间。
-   走方式 B 时改为登记平台构建 ID/不可变版本和 commit，后续维护容器也必须使用同一已确认
-   镜像（下文的 `<image>` 即该 digest 引用或平台构建版本）。
-5. 首次在 Altare 启动后，按“上线顺序与验收门禁”检查 `/healthz`、Go 契约测试和一次真实
-   检索；镜像推送成功本身不算上线完成。
+   Local `docker build` only verifies the build and does not replace this step. Confirm the target repo and tag before pushing.
+4. Inspect and pin the digest: `docker buildx imagetools inspect ghcr.io/<owner>/cyberkb:sha-<commit12>`. Configure Altare with `ghcr.io/<owner>/cyberkb@sha256:<digest>` and log the commit, tag, digest, and timestamp. (For Option B, log the immutable build ID and commit.) Use this exact pinned `<image>` reference for maintenance containers as well.
+5. Verify `/healthz`, the Go contract test, and a live search after starting on Altare. Pushing an image alone does not complete deployment.
 
-## 2. Drive → U3 索引包传输
+## 2. Drive → U3 Index Package Transfer
 
-固定契约：传输只写 `<u3-cyberkb>/staging/<kb_version>/kb-<kb_version>.tar.zst` 与同名
-`.sha256`，不直接改 `runtime/current.json` 或 `runtime/packages/`。
+Transfer only writes `<u3-cyberkb>/staging/<kb_version>/kb-<kb_version>.tar.zst` and its `.sha256` file. It never modifies `runtime/current.json` or `runtime/packages/`.
 
-1. 离开 Colab 前先在 Drive 校验，失败就重新 `pack`，不得传输：
+1. Verify on Drive before leaving Colab (if verification fails, re-run `pack`):
 
    ```bash
    cd /content/drive/MyDrive/cyberkb/packages
@@ -96,11 +72,9 @@ Drive 凭据。镜像入口固定为 `cyberkb serve`，默认以 UID 10001 运�
    ls -lh kb-<kb_version>.tar.zst kb-<kb_version>.tar.zst.sha256
    ```
 
-   把文件的 sha256 与大小（不是密钥）登记到发布记录。
+   Record both SHA-256 digests and sizes in the release log.
 
-2. **通道 A（U3 提供 S3 兼容接口，推荐）**：在 Colab 用 rclone 一次性配置 U3 remote
-   （endpoint、bucket、access key、secret key 来自 Colab Secrets 或密码管理器；临时配置
-   文件权限 600，不放共享 Drive、不进仓库、不打印内容），把 remote 命名为 `u3`，然后执行：
+2. **Channel A (S3-compatible U3 endpoint, recommended):** Configure an `rclone` remote named `u3` on Colab from Colab Secrets or a password manager (`chmod 600` on temporary config), then run:
 
    ```bash
    rclone copyto /content/drive/MyDrive/cyberkb/packages/kb-<kb_version>.tar.zst \
@@ -110,15 +84,11 @@ Drive 凭据。镜像入口固定为 `cyberkb serve`，默认以 UID 10001 运�
    rclone ls u3:<bucket>/cyberkb/staging/<kb_version>/
    ```
 
-   核对文件名与大小；失败的传输重传到同一 staging 目录覆盖，不触碰 runtime。
+   Confirm filenames and sizes. Retry failed transfers into the same staging directory without touching `runtime/`.
 
-3. **通道 B（U3 只支持控制台/浏览器上传）**：先把两个文件从 Drive 下载到有足够空间的
-   工作站（可用空间至少为压缩包的 2 倍，即约 16 GB 以上），本地复核 sha256 后，在 Altare
-   U3 控制台执行分片/可续传上传放进 `staging/<kb_version>/`；上传中断就续传或覆盖同名文件。
-   不允许把 Drive 挂进运行中的服务容器，或用服务容器的 `/data/kb` 暂存。
+3. **Channel B (Console/browser upload only):** Download both files to a workstation with free space >= 2x the archive size (~16 GB+), verify SHA-256 locally, and perform a resumable/multipart upload via the Altare U3 console into `staging/<kb_version>/`. Never mount Drive into the running service container or stage files inside `/data/kb`.
 
-4. 目标端必须复核后再安装（`install-package` 内部还会再校验一次）。用维护镜像只读挂载
-   staging 执行：
+4. Always verify SHA-256 on the target host before installing (`install-package` also re-verifies internally):
 
    ```bash
    docker run --rm --platform linux/amd64 --entrypoint sh \
@@ -127,29 +97,18 @@ Drive 凭据。镜像入口固定为 `cyberkb serve`，默认以 UID 10001 运�
      <image> -c 'sha256sum -c kb-<kb_version>.tar.zst.sha256'
    ```
 
-   校验失败就重新上传，不执行安装；不要用对象存储的 ETag 代替内容 sha256。
+   If verification fails, re-upload and do not install. Do not substitute object storage ETags for SHA-256 verification.
 
-## 3. U3 目录、维护容器与安装/回滚
+## 3. U3 Directories, Maintenance Container, and Install / Rollback
 
-**挂载映射：**
+**Mount Mapping:**
 
-- 服务容器：`<u3-cyberkb>/runtime` → `/data/kb:ro`；不挂 staging、不挂 Drive、不挂 Google
-  Drive 凭据。环境变量为 `KB_DATA_DIR=/data/kb`、`KB_AUTH_TOKEN`、`SILICONFLOW_API_KEY`，
-  端口 `8080`。
-- 维护容器：同一个发布镜像，`--entrypoint cyberkb` 覆盖服务入口；`<u3-cyberkb>/runtime` →
-  `/data/kb` 可写，`<u3-cyberkb>/staging` → `/staging:ro`。同一时间只运行一个维护容器；
-  服务容器可以保持运行，因为它在启动时读取 `current.json`，但安装或回滚成功后必须重启
-  App 才能加载新指针。
-- 权限：镜像默认以 UID 10001 运行。U3 持久卷必须允许该 UID 写 `runtime/`；若卷由宿主机
-  用户所有，先授予 UID 10001 写权限，或在维护容器上显式以对该目录有写权限的 UID 运行。
-  写权限只给维护容器，服务容器始终只读。
-- 容量：按当前估算，runtime 当前版本约 10–12 GB、新版本解压后的 incoming 约 10–12 GB、
-  staging tar 约 5–8 GB；保留旧版本升级时峰值约 35–45 GB。首次安装至少需要容纳 tar +
-  解压包（约 15–20 GB）。上线前用 `df -h` 实测；若可用空间不足 45 GB 且需要保留旧版本
-  回滚，先人工清理更旧的 `packages/<version>` 和已安装版本的 staging tar，不要边删边安装。
-  删除前请确认不再需要对应版本回滚。
+- **Service container:** `<u3-cyberkb>/runtime` → `/data/kb:ro`; never mount `staging/`, Drive, or Drive credentials. Environment: `KB_DATA_DIR=/data/kb`, `KB_AUTH_TOKEN`, `SILICONFLOW_API_KEY`; port `8080`.
+- **Maintenance container:** Same published image with `--entrypoint cyberkb`; `<u3-cyberkb>/runtime` → `/data/kb` (read-write) and `<u3-cyberkb>/staging` → `/staging:ro`. Run only one maintenance container at a time. The service container can stay running during staging/install because it reads `current.json` at startup, but you **must restart the App** after install or rollback to load the new pointer.
+- **Permissions:** The image runs as UID `10001`. Ensure `runtime/` is writable by UID `10001` (or pass an explicit UID that owns the volume when running the maintenance container). Keep write permissions strictly on the maintenance container; the service container always mounts read-only.
+- **Capacity:** Active version ~10–12 GB, incoming unpacked version ~10–12 GB, staging tar ~5–8 GB. Peak disk usage when retaining the previous version for rollback is ~35–45 GB (~15–20 GB for initial install). Verify with `df -h` before installing. If free space is below 45 GB, manually clean up older `packages/<version>` and installed staging tarballs only after confirming rollback is not needed.
 
-**安装（由操作者执行）：**
+**Install (operator-executed):**
 
 ```bash
 docker run --rm --platform linux/amd64 \
@@ -162,15 +121,11 @@ docker run --rm --platform linux/amd64 \
   --data-dir /data/kb
 ```
 
-`install-package` 负责校验 tarball sha256、安全解压到 `runtime/packages/.incoming-*`、
-执行 `validate_package(full=True)`、移动到 `runtime/packages/<kb_version>`，最后原子写
-`runtime/current.json`。失败时退出码非零、清理 incoming、`current.json` 不变；不能用手工
-复制文件或手改 JSON 代替。成功后重启 Altare 上的单个 Docker App。随后访问
-`<base-url>/healthz` 确认 `kb_version` 已切换且 `ready=true`，再运行
-`TestKBCyberKBRemoteMCP` 并在 ARTEX 里做一次真实 `kb_search`/`kb_get`。ARTEX 的 MCP
-URL/Token 配置不需要改动。
+`install-package` verifies the tarball SHA-256, safely extracts into `runtime/packages/.incoming-*`, runs `validate_package(full=True)`, moves to `runtime/packages/<kb_version>`, and atomically updates `runtime/current.json`. On failure, it exits non-zero, removes `.incoming-*`, and leaves `current.json` untouched. Never copy files manually or hand-edit `current.json`.
 
-**回滚（由操作者执行）：**
+Restart the single Altare Docker App, confirm `<base-url>/healthz` reports the new `kb_version` and `ready=true`, run `TestKBCyberKBRemoteMCP`, and execute a real `kb_search`/`kb_get` in ARTEX. No ARTEX MCP URL/token changes are needed.
+
+**Rollback (operator-executed):**
 
 ```bash
 docker run --rm --platform linux/amd64 \
@@ -180,56 +135,32 @@ docker run --rm --platform linux/amd64 \
   activate --data-dir /data/kb --version <previous>
 ```
 
-随后重启 App，确认 `/healthz`
-显示旧版本，再跑一次 Go 契约测试。`<previous>` 包必须仍在 `runtime/packages/` 中；新版本
-稳定前不要删除当前版本和上一版本。确认稳定后，才清理更旧的包、staging tar 和异常残留的
-`.incoming-*` 目录；删除前请确认不再需要回滚。
+Restart the App, confirm `/healthz` reports `<previous>`, and re-run the Go contract test. `<previous>` must remain in `runtime/packages/`. Do not remove the active or previous version until the new release is stable. Only clean up older packages, staging archives, and leftover `.incoming-*` directories once rollback is no longer required.
 
-## 上线顺序与验收门禁
+## Go-Live Sequence & Acceptance Gates
 
-1. **代码完成与镜像固定**：`uv run pytest -q` 全绿；
-   （若接入 ARTEX，可在 ARTEX 仓库运行）`go test ./server -run '^(TestCyberKBSkillDeclaresGate|TestShippedSkillsParse)$' -count=1`
-   全绿；本地 `docker build --platform linux/amd64 -t cyberkb:dev .` 验证通过。正式发布
-   时按“发布、安装与人工操作清单”执行；Altare 固定使用 digest（或方式 B 的平台构建版本）。
-2. **真实小规模验收**：至少 1,000 真实 chunks 走完 snapshot→ingest→pack→validate→serve→
-   `mcphttp` 契约测试→eval；记录实际 tokens、耗时、降级/429 次数，不写入任何密钥。
-3. **上线前容量与前置检查**：按“首次部署前置确认”核实 `linux/amd64` 单副本节点、环境
-   变量注入、`runtime` 只读挂载与维护容器写权限；在 Altare/工作站运行
-   `uv run python scripts/bench_vector_search.py --rows 900000 --dim 1024`，
-   确认 dense p95 与 RSS 可接受；用 `df -h` 确认 U3 持久卷可用空间满足安装峰值（保留
-   旧版本时约需 35–45 GB，建议 ≥45 GB；不足时先按清单清理旧包和旧 staging tar）。
-4. **全量构建**：`cyberkb ingest` 默认 Pro 优先（`Pro/BAAI/bge-m3`，1M tokens/min），
-   遇到 429/5xx/网络故障或额度/余额耗尽时自动回退免费 `BAAI/bge-m3`（额度耗尽后跳过
-   Pro 1 小时再探测，免费桶 `--free-tpm` 默认 600k，Colab 驱动用 `--free-tpm 1100000`）；
-   约 7–8 小时。全量走 Pro 约 ¥30–35（0.07 元/1M tokens 常量估算），实际受账户余额约束；
-   模型用量记录在 `report.json` 的 `models_used`、`tokens_by_model` 与 `cost_cny` 中。
-5. **传包与校验**：按“Drive → U3 索引包传输”的通道 A 或通道 B 把
-   `kb-<kb_version>.tar.zst` 与 `.sha256` 放到 `staging/<kb_version>/`，在目标端用维护镜像
-   执行 `sha256sum -c` 通过；此时 `runtime/current.json` 不变。
-6. **安装切换**：按“U3 目录、维护容器与安装/回滚”用同一发布镜像执行 `install-package`
-   并校验通过 → 重启单个 Docker App → `/healthz` 显示新的 `kb_version` 且 `ready=true` →
-   `TestKBCyberKBRemoteMCP` 通过 → ARTEX 用 `cyberkb` MCP + `cyber-kb` skill 做一次真实
-   `kb_search`/`kb_get`。失败或质量问题用维护容器执行
-   `activate --version <previous>` 回滚并重启，不改 MCP 配置。
-7. **仍需后续观察（不阻塞上线）**：Pro 精确 TPM 上限、连续数小时 ingest 稳定性（当前
-   最长 5 分钟压测）、80 万–90 万规模下的 dense 实测延迟、真实供应商故障下的降级演练、
-   账户余额与限流等级（`/v1/user/info` 已 410，需控制台查看）。
+1. **Code Complete & Image Pinned:** `uv run pytest -q` passes; in ARTEX, `go test ./server -run '^(TestCyberKBSkillDeclaresGate|TestShippedSkillsParse)$' -count=1` passes; local `docker build --platform linux/amd64 -t cyberkb:dev .` succeeds; production image is pinned by digest (or Option B immutable build ID).
+2. **Real Small-Scale Acceptance:** At least 1,000 real chunks complete `snapshot → ingest → pack → validate → serve → mcphttp contract test → eval`, recording tokens, latency, and degradation/429 counts (no secrets).
+3. **Pre-Launch Capacity & Checks:** Confirm `linux/amd64` single-replica node, env var injection, read-only runtime mount, and maintenance write permissions. Run `uv run python scripts/bench_vector_search.py --rows 900000 --dim 1024` on target/workstation hardware to verify dense p95 and RSS. Confirm `df -h` shows sufficient space (~35–45 GB recommended for rollback-safe upgrades).
+4. **Full Build:** `cyberkb ingest` runs Pro-first (`Pro/BAAI/bge-m3`, 1M TPM) with automatic fallback to free `BAAI/bge-m3` on 429/5xx/network/quota exhaustion (~7–8 hours; ~30–35 CNY estimated if fully on Pro at 0.07 CNY/1M tokens). Inspect `report.json` (`models_used`, `tokens_by_model`, `cost_cny`).
+5. **Transfer & Target Checksum:** Upload `kb-<kb_version>.tar.zst` and `.sha256` to `staging/<kb_version>/` via Channel A or B and run `sha256sum -c` via the maintenance image. `runtime/current.json` remains unchanged.
+6. **Install, Restart & Verify:** Run `install-package` → restart App → verify `/healthz` → run `TestKBCyberKBRemoteMCP` → verify live `kb_search`/`kb_get` in ARTEX. Roll back via `activate --version <previous>` if needed.
+7. **Post-Launch Monitoring (non-blocking):** Exact Pro TPM ceiling, multi-hour ingest stability, dense latency at 800k–900k chunks on Altare, live provider outage fallback drill, and manual account balance checks in the SiliconFlow console (`/v1/user/info` returns HTTP 410).
 
-## 验收命令速查
+## Quick Verification Commands
 
 ```bash
-# 健康检查（匿名，不返回密钥）
+# Anonymous health check (returns no secrets)
 curl -s http://<altare-host>:8080/healthz
 
-# Go MCP 契约测试（真实服务；两变量未设时测试 skip，失败信息不打印 token）
+# Go MCP contract test (skips if either variable is unset; never prints token on failure)
 ARTEX_KB_URL=http://<altare-host>:8080/mcp \
 ARTEX_KB_TOKEN="<KB_AUTH_TOKEN>" \
   go test ./mcphttp -run '^TestKBCyberKBRemoteMCP$' -count=1
 
-# 本地离线门禁
+# Local offline gates
 uv run pytest -q
 go test ./server -run '^(TestCyberKBSkillDeclaresGate|TestShippedSkillsParse)$' -count=1
 ```
 
-ARTEX 侧的 MCP 注册（`POST /api/mcp` 或 UI）、Agent 可见性启用 `cyberkb` 以及回滚后
-无需修改 MCP 配置的说明见 [`../README.md`](../README.md#artex-接入与回滚)。
+See [`../README.md`](../README.md#artex-integration--rollback) for ARTEX MCP registration (`POST /api/mcp` or UI), Agent visibility setup, and rollback details.
