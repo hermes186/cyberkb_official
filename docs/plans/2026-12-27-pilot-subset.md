@@ -1,7 +1,7 @@
 # CyberKB 免费子集试点（A 方案）构建与上线计划
 
 日期：2026-12-27
-状态：已获 Kestrel 确认（「确认。定时任务可以删除了」），写完计划直接执行，无需再审阅。
+状态：历史试点计划（原 ARTEX 仓库迁入，2026-12-30 在独立仓库 `cyberkb_official` 补充说明）。本仓已包含 `sources-pilot.toml` 与对应代码（初始导入提交 `a75f499`）；文中 `985600e` / `0c43c29` 为拆分前原 ARTEX 仓库的历史提交引用，外部环境（Colab、U3、GHCR、Altare）当前状态未在本仓核实。
 
 ## 目标
 
@@ -16,7 +16,7 @@ MCP 服务：用 43 个源（≈189 MB 原文，≈30M tokens，≈85k chunks）
 ## 固定命名与参数
 
 - `run-id`: `pilot-20261227`；`KB_VERSION`: `v2026-12-27-pilot`
-- 子集 registry：`kb/sources-pilot.toml`（52 条规则 → 树解析命中 43 源、4,658 文件、
+- 子集 registry：`sources-pilot.toml`（独立仓库根目录；原 ARTEX 仓为 `kb/sources-pilot.toml`，52 条规则 → 树解析命中 43 源、4,658 文件、
   189,285,626 bytes）
 - Colab 工作目录：`/content/cyberkb`；源码解压目录：`/content/artex/kb`
 - U3：endpoint `https://u3.altare.global`，bucket `cyberkb`，prefix `staging/v2026-12-27-pilot/`
@@ -63,8 +63,8 @@ MCP 服务：用 43 个源（≈189 MB 原文，≈30M tokens，≈85k chunks）
 
 ## Task 3: 重建并推送镜像
 
-1. `docker buildx build --platform linux/amd64 -t ghcr.io/hermes186/cyberkb:sha-<commit12> --push kb/`
-   （docker 已登录 ghcr.io；不再查询/打印令牌）。
+1. `docker buildx build --platform linux/amd64 -t ghcr.io/hermes186/cyberkb:sha-<commit12> --push .`
+   （独立仓库根目录；原 ARTEX 仓为 `kb/`；docker 已登录 ghcr.io；不再查询/打印令牌）。
 2. `docker buildx imagetools inspect ghcr.io/hermes186/cyberkb:sha-<commit12>` 记录 digest。
 
 ## Task 4: Altare 免费套餐 Docker App 与切换
@@ -95,9 +95,9 @@ MCP 服务：用 43 个源（≈189 MB 原文，≈30M tokens，≈85k chunks）
 
 ## 验收清单
 
-- [ ] `sources-pilot.toml` 命中 43 源；pytest 全绿；本地提交干净
-- [ ] Colab：snapshot/ingest/pack/validate --full/create_archive/sha256 全绿
-- [ ] U3 `staging/v2026-12-27-pilot/` 两对象字节数与归档 sha256 一致
-- [ ] GHCR 新 tag 镜像 digest 固定
-- [ ] Altare App 启动、`/healthz` ready 且版本正确
-- [ ] Go 契约测试通过；ARTEX 真实 `kb_search`/`kb_get` 成功
+- [x] `sources-pilot.toml` 已随独立仓库导入（规则数与 43 源命中情况及当前全量 `pytest` 结果待按需复跑确认）
+- [ ] Colab：snapshot/ingest/pack/validate --full/create_archive/sha256 全绿（外部状态未在本仓核实）
+- [ ] U3 `staging/v2026-12-27-pilot/` 两对象字节数与归档 sha256 一致（外部状态未在本仓核实）
+- [ ] GHCR 新 tag 镜像 digest 固定（外部状态未在本仓核实）
+- [ ] Altare App 启动、`/healthz` ready 且版本正确（外部状态未在本仓核实）
+- [ ] Go 契约测试通过；ARTEX 真实 `kb_search`/`kb_get` 成功（外部状态未在本仓核实）
