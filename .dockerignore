@@ -7,5 +7,4 @@ __pycache__
 .gitignore
 tests
 sources.toml
-sources-pilot.toml
 *.md

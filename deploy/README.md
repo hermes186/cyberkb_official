@@ -5,11 +5,8 @@ CI 自动执行。命令中的 `<owner>`、`<image>`、`<u3-cyberkb>`、`<kb_ver
 `<commit12>`、`<digest>`、`<bucket>`、`<altare-host>` 由操作者替换；所有凭据只从环境变量
 或密码管理器读取，不写进命令行参数、README、脚本或 shell 历史。
 
-> **执行方式（浏览器操作）**：需要手动在浏览器中操作的步骤（Altare 控制台/App 管理、
-> U3 控制台分片上传、镜像仓库网页认证等），执行 agent 直接调用 `@browser` / browser
-> 工具自行完成，不再停下交由 Kestrel 手动操作；命令行步骤由执行 agent 在终端执行。
-> 仅当浏览器不可用（如桌面端未连接、需要人工登录而无法自动化），或动作具有真实世界
-> 副作用（发布/推送镜像、删除旧包或 staging、发送等）时，才先向 Kestrel 报告或确认。
+> **执行方式**：控制台操作（Altare App 管理、U3 分片上传、镜像仓库认证等）与命令行步骤均由
+> 部署操作者按本清单执行；推送镜像、删除旧包或 staging 等不可逆操作前请做好确认与备份。
 
 ## 首次部署前置确认（人工逐项确认）
 
@@ -24,7 +21,7 @@ CI 自动执行。命令中的 `<owner>`、`<image>`、`<u3-cyberkb>`、`<kb_ver
    - **A（默认）**：私有 GHCR 包 `ghcr.io/<owner>/cyberkb`，操作者手动 push，Altare 用
      digest 拉取；需在 Altare 一次性配置 registry 拉取凭据。
    - **B（Altare 无法拉外部 registry 时）**：使用平台 Git/源码构建，仓库 URL、commit、
-     Dockerfile 路径 `kb/Dockerfile`、构建上下文 `kb/`、平台 `linux/amd64`；无 registry
+     Dockerfile 路径 `Dockerfile`、构建上下文 `.`、平台 `linux/amd64`；无 registry
      push 步骤，以平台返回的构建版本作为不可变引用。
 4. **U3 目录**：在卷根 `<u3-cyberkb>` 下预先建 `runtime/` 与 `staging/`；staging 按
    `<kb_version>/` 分目录。上传通道在下面“索引包传输”中按 U3 实际能力二选一。
@@ -62,7 +59,7 @@ volumes:
 Drive 凭据。镜像入口固定为 `cyberkb serve`，默认以 UID 10001 运行，暴露 8080，
 `HEALTHCHECK` 访问 `/healthz`。
 
-## 1. 镜像发布（`kb/Dockerfile` → Altare）
+## 1. 镜像发布（`Dockerfile` → Altare）
 
 1. 只在干净 commit 上发布：`git status --porcelain` 必须为空；用
    `git rev-parse --short=12 HEAD` 得到 `<commit12>`，镜像 tag 固定为 `sha-<commit12>`。
@@ -74,11 +71,10 @@ Drive 凭据。镜像入口固定为 `cyberkb serve`，默认以 UID 10001 运�
 
    ```bash
    docker buildx build --platform linux/amd64 \
-     -t ghcr.io/<owner>/cyberkb:sha-<commit12> --push kb/
+     -t ghcr.io/<owner>/cyberkb:sha-<commit12> --push .
    ```
 
-   CI 不在本轮范围；本地 `docker build` 只做验证，不替代这一步。push 属于真实世界副作用，
-   执行前先向 Kestrel 确认。
+   CI 不在本轮范围；本地 `docker build` 只做验证，不替代这一步。push 前请先确认目标仓库与 tag。
 4. 记录 digest 并固定引用：`docker buildx imagetools inspect
    ghcr.io/<owner>/cyberkb:sha-<commit12>`，把 Altare App 的镜像字段填为
    `ghcr.io/<owner>/cyberkb@sha256:<digest>`；发布记录登记 commit、tag、digest、操作时间。
@@ -117,10 +113,9 @@ Drive 凭据。镜像入口固定为 `cyberkb serve`，默认以 UID 10001 运�
    核对文件名与大小；失败的传输重传到同一 staging 目录覆盖，不触碰 runtime。
 
 3. **通道 B（U3 只支持控制台/浏览器上传）**：先把两个文件从 Drive 下载到有足够空间的
-   工作站（可用空间至少为压缩包的 2 倍，即约 16 GB 以上），本地复核 sha256 后，由执行
-   agent 直接调用 browser 工具在 Altare U3 控制台执行分片/可续传上传放进
-   `staging/<kb_version>/`；上传中断就续传或覆盖同名文件。只有浏览器不可用时才停下报告
-   Kestrel。不允许把 Drive 挂进运行中的服务容器，或用服务容器的 `/data/kb` 暂存。
+   工作站（可用空间至少为压缩包的 2 倍，即约 16 GB 以上），本地复核 sha256 后，在 Altare
+   U3 控制台执行分片/可续传上传放进 `staging/<kb_version>/`；上传中断就续传或覆盖同名文件。
+   不允许把 Drive 挂进运行中的服务容器，或用服务容器的 `/data/kb` 暂存。
 
 4. 目标端必须复核后再安装（`install-package` 内部还会再校验一次）。用维护镜像只读挂载
    staging 执行：
@@ -152,7 +147,7 @@ Drive 凭据。镜像入口固定为 `cyberkb serve`，默认以 UID 10001 运�
   staging tar 约 5–8 GB；保留旧版本升级时峰值约 35–45 GB。首次安装至少需要容纳 tar +
   解压包（约 15–20 GB）。上线前用 `df -h` 实测；若可用空间不足 45 GB 且需要保留旧版本
   回滚，先人工清理更旧的 `packages/<version>` 和已安装版本的 staging tar，不要边删边安装。
-  删除属于真实世界副作用，执行前先向 Kestrel 确认。
+  删除前请确认不再需要对应版本回滚。
 
 **安装（由操作者执行）：**
 
@@ -170,8 +165,7 @@ docker run --rm --platform linux/amd64 \
 `install-package` 负责校验 tarball sha256、安全解压到 `runtime/packages/.incoming-*`、
 执行 `validate_package(full=True)`、移动到 `runtime/packages/<kb_version>`，最后原子写
 `runtime/current.json`。失败时退出码非零、清理 incoming、`current.json` 不变；不能用手工
-复制文件或手改 JSON 代替。成功后需要重启 Altare 上的单个 Docker App；若该步骤在 Altare
-控制台完成，执行 agent 直接用 browser 工具操作并重启，不交给 Kestrel 手动点击。随后访问
+复制文件或手改 JSON 代替。成功后重启 Altare 上的单个 Docker App。随后访问
 `<base-url>/healthz` 确认 `kb_version` 已切换且 `ready=true`，再运行
 `TestKBCyberKBRemoteMCP` 并在 ARTEX 里做一次真实 `kb_search`/`kb_get`。ARTEX 的 MCP
 URL/Token 配置不需要改动。
@@ -186,23 +180,22 @@ docker run --rm --platform linux/amd64 \
   activate --data-dir /data/kb --version <previous>
 ```
 
-随后重启 App（Altare 控制台操作同样由执行 agent 用 browser 工具完成），确认 `/healthz`
+随后重启 App，确认 `/healthz`
 显示旧版本，再跑一次 Go 契约测试。`<previous>` 包必须仍在 `runtime/packages/` 中；新版本
 稳定前不要删除当前版本和上一版本。确认稳定后，才清理更旧的包、staging tar 和异常残留的
-`.incoming-*` 目录；删除属于真实世界副作用，执行前先向 Kestrel 确认。
+`.incoming-*` 目录；删除前请确认不再需要回滚。
 
 ## 上线顺序与验收门禁
 
-1. **代码完成与镜像固定**：`uv run --directory kb pytest -q` 全绿；
-   `go test ./server -run '^(TestCyberKBSkillDeclaresGate|TestShippedSkillsParse)$' -count=1`
-   全绿；本地 `docker build --platform linux/amd64 -t cyberkb:dev kb/` 验证通过。正式发布
-   时按“发布、安装与人工操作清单”执行；push 镜像/发布属于真实世界副作用，执行前先向
-   Kestrel 确认，Altare 固定使用 digest（或方式 B 的平台构建版本）。
+1. **代码完成与镜像固定**：`uv run pytest -q` 全绿；
+   （若接入 ARTEX，可在 ARTEX 仓库运行）`go test ./server -run '^(TestCyberKBSkillDeclaresGate|TestShippedSkillsParse)$' -count=1`
+   全绿；本地 `docker build --platform linux/amd64 -t cyberkb:dev .` 验证通过。正式发布
+   时按“发布、安装与人工操作清单”执行；Altare 固定使用 digest（或方式 B 的平台构建版本）。
 2. **真实小规模验收**：至少 1,000 真实 chunks 走完 snapshot→ingest→pack→validate→serve→
    `mcphttp` 契约测试→eval；记录实际 tokens、耗时、降级/429 次数，不写入任何密钥。
 3. **上线前容量与前置检查**：按“首次部署前置确认”核实 `linux/amd64` 单副本节点、环境
    变量注入、`runtime` 只读挂载与维护容器写权限；在 Altare/工作站运行
-   `uv run --directory kb python scripts/bench_vector_search.py --rows 900000 --dim 1024`，
+   `uv run python scripts/bench_vector_search.py --rows 900000 --dim 1024`，
    确认 dense p95 与 RSS 可接受；用 `df -h` 确认 U3 持久卷可用空间满足安装峰值（保留
    旧版本时约需 35–45 GB，建议 ≥45 GB；不足时先按清单清理旧包和旧 staging tar）。
 4. **全量构建**：`cyberkb ingest` 默认 Pro 优先（`Pro/BAAI/bge-m3`，1M tokens/min），
@@ -234,7 +227,7 @@ ARTEX_KB_TOKEN="<KB_AUTH_TOKEN>" \
   go test ./mcphttp -run '^TestKBCyberKBRemoteMCP$' -count=1
 
 # 本地离线门禁
-uv run --directory kb pytest -q
+uv run pytest -q
 go test ./server -run '^(TestCyberKBSkillDeclaresGate|TestShippedSkillsParse)$' -count=1
 ```
 

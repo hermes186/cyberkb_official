@@ -12,7 +12,7 @@ single-threaded; the effective values are reported in ``thread_env``.
 
 Run from the repository root:
 
-    uv run --directory kb python scripts/bench_vector_search.py --rows 900000
+    uv run python scripts/bench_vector_search.py --rows 900000
 """
 
 from __future__ import annotations

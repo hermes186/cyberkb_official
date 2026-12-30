@@ -1,6 +1,6 @@
 # CyberKB — Cybersecurity 数据集 RAG MCP 服务
 
-`kb/` 是仓库内的独立 Python 3.12 子项目（uv 管理）。它把只读 Hugging Face bucket
+本项目是独立的 Python 3.12 仓库（uv 管理）。它把只读 Hugging Face bucket
 `Vyber07/Cybersecurity-data` 中登记在 `sources.toml` 的文本层，构建成只读、不可变、
 带版本号的检索索引包，并通过 Altare 上单个常驻 Docker App 以 **MCP Streamable HTTP +
 Bearer 鉴权** 暴露给 ARTEX。ARTEX 侧不新增 Go 业务逻辑：通过现有远程 MCP 配置 + 声明
@@ -63,7 +63,7 @@ Embedding 不可用降级 BM25 + Rerank；Rerank 不可用降级加权 RRF；每
 | 分块 tokenizer | `BAAI/bge-m3`；目标 400、最小 300、最大 450（最后一块允许 30–449）、overlap 为上一块实际 token 的 12%（10%–15%）；边界优先级 段落 > diff hunk > 行 > 句 > 硬切 |
 | 路由与权威度权重 | `authoritative=1.0`、`curated=0.85`、`community=0.65`、`synthetic=0.5`；`synthetic=true` 仅对应 `route=synthetic` |
 | 检索 | dense top-50 + BM25 top-50 → RRF(`k=60`，每项乘权威度) top-50 → Rerank（`top_n=min(50, len)`）→ `relevance × authority` → 按 parent 去重取 `top_k`（默认 8，服务端 1–20） |
-| 校验门禁 | `kb/src/cyberkb/eval.py` 的 `REQUIRE_HEALTHY_MIN_HIT_AT_8 = 0.70`（见下文“评估”） |
+| 校验门禁 | `src/cyberkb/eval.py` 的 `REQUIRE_HEALTHY_MIN_HIT_AT_8 = 0.70`（见下文“评估”） |
 | 运行期包 | 只读、不可变、带版本；`current.json` 原子写入；失败不移动指针；运行时只挂 `/data/kb:ro`，不挂 Drive/staging |
 
 ## 环境变量
@@ -78,7 +78,7 @@ Embedding 不可用降级 BM25 + Rerank；Rerank 不可用降级加权 RRF；每
 
 测试/脚本可选变量（不属于运行时契约）：`KB_LIVE_HF=1`、`SILICONFLOW_LIVE=1`、
 `KB_LIVE_TOKENIZER=1`（默认测试不联网，设置后才跑 live 测试）；`KB_SMOKE_KEEP=1`
-（`live_smoke.sh` 保留临时目录）；`ARTEX_KB_URL`、`ARTEX_KB_TOKEN`（Go 契约测试
+（`live_smoke.sh` 保留临时目录）；`ARTEX_KB_URL`、`ARTEX_KB_TOKEN`（外部接入方仓库内的 Go 契约测试
 `TestKBCyberKBRemoteMCP`，两者都设置才运行，否则 skip；失败信息不打印 token）。
 
 ## 本地开发与命令
@@ -86,14 +86,14 @@ Embedding 不可用降级 BM25 + Rerank；Rerank 不可用降级加权 RRF；每
 在仓库根目录：
 
 ```bash
-uv sync --directory kb --frozen     # 安装/同步依赖（Python 3.12）
-uv run --directory kb pytest -q     # 全量离线测试（不访问外网）
+uv sync --frozen     # 安装/同步依赖（Python 3.12）
+uv run pytest -q     # 全量离线测试（不访问外网）
 ```
 
 Windows PowerShell 5.1 运行含中文/UTF-8 的 Python 脚本前先设置
 `$env:PYTHONUTF8='1'`。
 
-CLI 入口为 `uv run --directory kb cyberkb <subcommand>`（也支持 `uv run --directory kb python -m cyberkb`）。
+CLI 入口为 `uv run cyberkb <subcommand>`（也支持 `uv run python -m cyberkb`）。
 退出码约定：`0` 成功；`1` 运行时/哈希校验/输入/IO 错误或门禁失败；`2` 环境变量/配置或参数错误。
 
 | 子命令 | 参数 | 作用 |
@@ -111,20 +111,20 @@ CLI 入口为 `uv run --directory kb cyberkb <subcommand>`（也支持 `uv run -
 
 ```bash
 # 1) 快照 + 构建（示例工作目录）
-uv run --directory kb cyberkb snapshot --work-dir <work-dir> --run-id smoke
-uv run --directory kb cyberkb ingest   --work-dir <work-dir> --run-id smoke \
+uv run cyberkb snapshot --work-dir <work-dir> --run-id smoke
+uv run cyberkb ingest   --work-dir <work-dir> --run-id smoke \
   --max-chunks 1000 --max-sources 3
 #    注意：以上两个 stop 限制在默认 sources.toml 上会得到 partial run，
 #    只能用于观察/续跑；要 pack 必须让 run 自然完成（去掉限制或使用小 registry）。
 
 # 2) 打包、校验、生成归档（.tar.zst + .tar.zst.sha256）
-uv run --directory kb cyberkb pack --run-dir <work-dir>/runs/<run> \
+uv run cyberkb pack --run-dir <work-dir>/runs/<run> \
   --out-dir <out-dir> --version <kb_version>
-uv run --directory kb cyberkb validate --package <out-dir>/kb-<kb_version> --full
-uv run --directory kb python -c "from pathlib import Path; from cyberkb.package import create_archive; create_archive(Path('<out-dir>/kb-<kb_version>'), Path('<out-dir>/kb-<kb_version>.tar.zst'), level=3)"
+uv run cyberkb validate --package <out-dir>/kb-<kb_version> --full
+uv run python -c "from pathlib import Path; from cyberkb.package import create_archive; create_archive(Path('<out-dir>/kb-<kb_version>'), Path('<out-dir>/kb-<kb_version>.tar.zst'), level=3)"
 
 # 3) 本地临时 serve（随机 token 只用环境变量注入，勿打印）
-uv run --directory kb cyberkb serve
+uv run cyberkb serve
 ```
 
 Windows PowerShell 等价写法（临时目录、随机 token 不打印；同样先由操作者注入
@@ -135,32 +135,32 @@ $tmp = Join-Path $env:TEMP ("cyberkb-smoke-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $tmp | Out-Null
 $work = Join-Path $tmp "work"; $out = Join-Path $tmp "packages"
 $version = "smoke-" + (Get-Date -Format "yyyyMMddHHmmss")
-uv run --directory kb cyberkb snapshot --work-dir $work --run-id smoke
-uv run --directory kb cyberkb ingest   --work-dir $work --run-id smoke --max-chunks 1000 --max-sources 3
+uv run cyberkb snapshot --work-dir $work --run-id smoke
+uv run cyberkb ingest   --work-dir $work --run-id smoke --max-chunks 1000 --max-sources 3
 # 仅当 run 为 completed 且非 partial 时才可 pack：
-uv run --directory kb cyberkb pack --run-dir "$work/runs/smoke" --out-dir $out --version $version
-uv run --directory kb cyberkb validate --package "$out/kb-$version" --full
-uv run --directory kb python -c "from pathlib import Path; from cyberkb.package import create_archive; create_archive(Path(r'$out/kb-$version'), Path(r'$out/kb-$version.tar.zst'), level=3)"
+uv run cyberkb pack --run-dir "$work/runs/smoke" --out-dir $out --version $version
+uv run cyberkb validate --package "$out/kb-$version" --full
+uv run python -c "from pathlib import Path; from cyberkb.package import create_archive; create_archive(Path(r'$out/kb-$version'), Path(r'$out/kb-$version.tar.zst'), level=3)"
 $env:KB_DATA_DIR = $tmp; $env:KB_PACKAGE_DIR = "$out/kb-$version"
 $env:KB_PORT = "18080"
 $env:KB_AUTH_TOKEN = -join (1..32 | ForEach-Object { '{0:x}' -f (Get-Random -Maximum 16) })
-uv run --directory kb cyberkb serve
+uv run cyberkb serve
 # 另开终端：curl.exe -s http://127.0.0.1:18080/healthz
 ```
 
-### 真实小规模冒烟脚本 `kb/scripts/live_smoke.sh`
+### 真实小规模冒烟脚本 `scripts/live_smoke.sh`
 
 ```bash
 # 需用 WSL/Linux/macOS 的 bash 运行（脚本依赖 pkill/pgrep 清理进程树；Windows Git Bash 仅用于 bash -n）
 export SILICONFLOW_API_KEY="<operator-injected>"   # 仅示例占位；推荐由外部进程注入
-bash kb/scripts/live_smoke.sh
+bash scripts/live_smoke.sh
 ```
 
 脚本（`set -euo pipefail`）在 `mktemp -d` 临时目录内执行完整链路：从 `sources.toml` 取
 3 个小体积权威 MITRE 来源生成临时 registry → `snapshot` → `ingest --max-chunks 1000
 --max-sources 3` → 解析 `report.json`，若 `partial_run=true` 则对同一 run 去掉限制续跑
 `ingest`，要求 `completed=true` 且 `partial_run=false` 后才 `pack` → `validate --full` →
-后台 `serve`（`uv run --directory kb python -m cyberkb serve`，`KB_PACKAGE_DIR` 指向新包、
+后台 `serve`（`uv run python -m cyberkb serve`，`KB_PACKAGE_DIR` 指向新包、
 随机 48 位 hex `KB_AUTH_TOKEN`、临时空闲 `KB_PORT`）→ 轮询 `/healthz`（最多 90s，确认
 `ready=true` 且 `kb_version` 匹配）→ Python MCP 客户端执行 `initialize`、`tools/list`
 （断言 5 个工具）、`kb_stats`、`kb_search` → 清理时按进程树终止服务并删除临时目录
@@ -172,14 +172,14 @@ bash kb/scripts/live_smoke.sh
 partial run，`pack` 按契约拒绝 partial run。
 
 语法检查（Windows 上可用 WSL 或 Git Bash 的 GNU bash）：
-`bash -n kb/scripts/live_smoke.sh`。
+`bash -n scripts/live_smoke.sh`。
 
-### 向量检索性能脚本 `kb/scripts/bench_vector_search.py`
+### 向量检索性能脚本 `scripts/bench_vector_search.py`
 
 ```bash
-uv run --directory kb python scripts/bench_vector_search.py --rows 900000 --dim 1024
+uv run python scripts/bench_vector_search.py --rows 900000 --dim 1024
 # 快速自检：
-uv run --directory kb python scripts/bench_vector_search.py --rows 20000 --dim 1024 --queries 20
+uv run python scripts/bench_vector_search.py --rows 20000 --dim 1024 --queries 20
 ```
 
 参数：`--rows`（默认 `900000`）、`--dim`（默认 `1024`）、`--block-rows`（默认 `32768`）、
@@ -255,7 +255,7 @@ peak_rss_mb, rss_method, platform, thread_env}`。p50/p95 复用 `cyberkb.eval._
 router=router, settings=settings)`，结束时关闭 KB 与 router。报告不写密钥或内容。
 
 ```bash
-uv run --directory kb cyberkb eval \
+uv run cyberkb eval \
   --package <out-dir>/kb-<kb_version> \
   --queries <queries.jsonl> \
   --report <report.json> \
@@ -325,7 +325,7 @@ Colab 构建步骤见 [`colab/README.md`](colab/README.md)。
 
 ## 已验证事实与未验证项
 
-已验证（来自本轮本地试验、离线/线上测试与本地验收；试验与验收产物只在本地临时目录，不入库；测试见 `kb/tests/`）：
+已验证（来自本轮本地试验、离线/线上测试与本地验收；试验与验收产物只在本地临时目录，不入库；测试见 `tests/`）：
 
 - 免费 Embedding 5 分钟稳态约 600,254 tokens/min（`--free-tpm 600k` 档），0 错误、0 次 429；
   提高到约 1.1M tokens/min 会出现周期性 429（5 分钟样本 2 次 429，含 65s 冷却后有效
@@ -376,4 +376,4 @@ Colab 构建步骤见 [`colab/README.md`](colab/README.md)。
   构建/续跑、打包与归档、Drive → U3 传输的逐步清单。
 - [`deploy/README.md`](deploy/README.md)：镜像构建推送、Drive → U3 staging 传输、
   U3 目录/维护容器/安装/回滚、Altare App 环境变量与只读挂载、浏览器操作边界。
-- `../skills/cyber-kb/SKILL.md`：ARTEX skill 契约（工具使用与不可信内容提示）。
+- [`docs/cyber-kb/SKILL.md`](docs/cyber-kb/SKILL.md)：ARTEX skill 契约（工具使用与不可信内容提示）。

@@ -1,6 +1,6 @@
 # CyberKB — Colab 构建清单
 
-本清单在 Google Colab（Python 3.12 环境，仓库内 `kb/` 子项目）执行，把只读 HF bucket
+本清单在 Google Colab（Python 3.12 环境）执行，把只读 HF bucket
 `Vyber07/Cybersecurity-data` 构建为版本化索引包，再经 Drive → U3 staging 交给维护容器
 安装。所有凭据只从 Colab Secrets / 环境变量读取，**不 `print`、不写进 notebook 输出、
 不提交仓库、不放进共享 Drive**。命令中的 `<repo>`、`<run>`、`<kb_version>`、
@@ -24,14 +24,14 @@ df -h
 ## 2. 拉代码并安装依赖
 
 ```bash
-git clone <repo> /content/artex
-cd /content/artex
-uv sync --directory kb --frozen
+git clone <repo> /content/cyberkb
+cd /content/cyberkb
+uv sync --frozen
 ```
 
 若 Colab 镜像里没有 `uv`，先按 uv 官方方式安装（例如 `pip install uv` 或
 `curl -LsSf https://astral.sh/uv/install.sh | sh`）再执行 `uv sync`。后续构建工作目录
-固定为 `/content/artex/kb`（notebook 中用 `%cd /content/artex/kb` 保持跨单元格目录）。
+固定为 `/content/cyberkb`（notebook 中用 `%cd /content/cyberkb` 保持跨单元格目录）。
 
 ## 3. 用 Colab Secrets 注入 `SILICONFLOW_API_KEY`
 
@@ -56,7 +56,7 @@ assert os.environ["SILICONFLOW_API_KEY"], "SILICONFLOW_API_KEY secret is empty"
 `%%bash` 单元整体执行（`cd` 在单元内生效，不使用 IPython 的 `%cd` 魔法）：
 
 ```bash
-cd /content/artex/kb
+cd /content/cyberkb
 uv run cyberkb snapshot --work-dir /content/drive/MyDrive/cyberkb --run-id <run>
 uv run cyberkb ingest   --work-dir /content/drive/MyDrive/cyberkb --run-id <run>
 ```
@@ -78,7 +78,7 @@ uv run cyberkb ingest   --work-dir /content/drive/MyDrive/cyberkb --run-id <run>
 `pack`；默认目录是 `/content/drive/MyDrive/cyberkb`：
 
 ```bash
-cd /content/artex/kb
+cd /content/cyberkb
 uv run cyberkb pack \
   --run-dir /content/drive/MyDrive/cyberkb/runs/<run> \
   --out-dir /content/drive/MyDrive/cyberkb/packages \
@@ -104,8 +104,8 @@ ls -lh kb-<kb_version>.tar.zst kb-<kb_version>.tar.zst.sha256
   Drive、不进仓库、不打印），把 `kb-<kb_version>.tar.zst` 与 `.sha256` 复制到
   `<bucket>/cyberkb/staging/<kb_version>/` 并用 `rclone ls` 核对文件名与大小。
 - 通道 B（仅控制台上传）：先把两个文件下载到空间足够的工作站（可用空间 ≥压缩包 2 倍，
-  约 16 GB 以上），本地复核 sha256 后由执行 agent 用浏览器工具在 U3 控制台上传/续传到
-  `staging/<kb_version>/`；只有浏览器不可用时才停下报告 Kestrel。
+  约 16 GB 以上），本地复核 sha256 后在 U3 控制台手动上传/续传到
+  `staging/<kb_version>/`。
 
 传输只写 `staging/<kb_version>/` 下的两个文件，不直接改 `runtime/current.json` 或
 `runtime/packages/`；在维护容器里按目标端 sha256 复核（`sha256sum -c`）通过后才进入安装。
@@ -122,9 +122,7 @@ ls -lh kb-<kb_version>.tar.zst kb-<kb_version>.tar.zst.sha256
   sha256、安全解压到 `runtime/packages/.incoming-*`、`validate_package(full=True)`、移动
   到 `runtime/packages/<kb_version>`、原子写 `runtime/current.json`；失败时指针不变。
 - 安装成功后重启 Altare 上唯一的 `linux/amd64` Docker App（服务容器只读挂载
-  `<u3-cyberkb>/runtime:/data/kb:ro`）。浏览器里的 Altare 控制台操作由执行 agent 直接用
-  browser 工具完成；仅浏览器不可用或动作有真实世界副作用（发布/推送/删除等）时才报告或
-  确认。
+  `<u3-cyberkb>/runtime:/data/kb:ro`）。
 - 重启后验证：
 
   ```bash
@@ -152,16 +150,13 @@ docker run --rm --platform linux/amd64 \
 
 重启后确认 `/healthz` 显示 `<previous>` 且 `ready=true`，再跑一次 Go 契约测试。
 `<previous>` 包必须仍在 `runtime/packages/` 中；新版本稳定前不要删除当前版本和上一版本。
-清理更旧的包、staging tar 或异常残留 `.incoming-*` 属于删除类真实世界副作用，执行前先向
-Kestrel 确认。
+清理更旧的包、staging tar 或异常残留 `.incoming-*` 属于删除类操作，执行前先确认不再需要回滚。
 
 ## 9. 发布操作边界
 
-Task 11 的本地验收只在本机临时目录启动 `serve`（`kb/scripts/live_smoke.sh` 或手动命令）；
+本地验收只在本机临时目录启动 `serve`（`scripts/live_smoke.sh` 或手动命令）；
 真正推镜像、向 U3 传包、操作 Altare App（环境变量/只读挂载/重启）和删除旧包都属于发布
-步骤，**不能由测试或 CI 自动执行**。执行这些步骤时，凡需要浏览器的操作由执行 agent 直接
-调用 `@browser` / browser 工具完成，不交给 Kestrel 手动操作；仅在浏览器不可用，或动作有
-真实世界副作用（发布/推送、删除等）时，才向 Kestrel 报告或确认。命令中的凭据一律从环境
+步骤，**不能由测试或 CI 自动执行**，应由运维操作者按本清单手动执行并确认副作用。命令中的凭据一律从环境
 变量或密码管理器读取，不进入命令行参数、README、脚本或 shell 历史。
 
 ## 10. 持续运行失败处置

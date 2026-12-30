@@ -16,7 +16,7 @@
 # report.json; if partial_run is true it re-runs `ingest` on the same run
 # without limits, then requires completed=true and partial_run=false before
 # `pack`. It also snapshots a temporary 3-source registry built from
-# kb/sources.toml (three small authoritative MITRE files) so the bounded
+# sources.toml (three small authoritative MITRE files) so the bounded
 # first pass normally completes well under 1000 chunks by itself.
 #
 # Shell support: full runs require Linux/WSL/macOS bash with pkill+pgrep.
@@ -46,7 +46,7 @@ if ! command -v pkill >/dev/null 2>&1 || ! command -v pgrep >/dev/null 2>&1; the
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$REPO_ROOT"
 
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/cyberkb-smoke.XXXXXX")"
@@ -113,7 +113,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 report_summary() {
-  uv run --directory kb python - "$REPORT_FILE" "$1" <<'PY'
+  uv run python - "$REPORT_FILE" "$1" <<'PY'
 import json
 import sys
 
@@ -133,7 +133,7 @@ PY
 }
 
 ingest_partial_flag() {
-  uv run --directory kb python - "$REPORT_FILE" <<'PY'
+  uv run python - "$REPORT_FILE" <<'PY'
 import json
 import sys
 
@@ -143,7 +143,7 @@ PY
 }
 
 require_completed_ingest() {
-  uv run --directory kb python - "$REPORT_FILE" <<'PY'
+  uv run python - "$REPORT_FILE" <<'PY'
 import json
 import sys
 
@@ -160,10 +160,10 @@ PY
 
 echo "live_smoke: tmp_dir=$TMP_ROOT run_id=$RUN_ID version=$VERSION"
 
-# Build a temporary 3-source registry from kb/sources.toml (same rules, only
+# Build a temporary 3-source registry from sources.toml (same rules, only
 # three small authoritative sources) so the bounded pass normally completes
 # under 1000 chunks without hitting the partial-run limit.
-uv run --directory kb python - "$REPO_ROOT/kb/sources.toml" "$SOURCES_TOML" <<'PY'
+uv run python - "$REPO_ROOT/sources.toml" "$SOURCES_TOML" <<'PY'
 import json
 import sys
 import tomllib
@@ -200,37 +200,37 @@ for rule in rules:
 destination.write_text("\n".join(lines) + "\n", encoding="utf-8")
 PY
 
-uv run --directory kb cyberkb snapshot \
+uv run cyberkb snapshot \
   --work-dir "$WORK_DIR" --run-id "$RUN_ID" --sources "$SOURCES_TOML"
 
-uv run --directory kb cyberkb ingest \
+uv run cyberkb ingest \
   --work-dir "$WORK_DIR" --run-id "$RUN_ID" --sources "$SOURCES_TOML" \
   --max-chunks 1000 --max-sources 3
 report_summary "bounded pass"
 
 if [ "$(ingest_partial_flag)" = "1" ]; then
   echo "live_smoke: bounded ingest stopped at its limit (partial_run=true); resuming the same run without limits" >&2
-  uv run --directory kb cyberkb ingest \
+  uv run cyberkb ingest \
     --work-dir "$WORK_DIR" --run-id "$RUN_ID" --sources "$SOURCES_TOML"
   report_summary "resumed to completion"
 fi
 require_completed_ingest
 
-uv run --directory kb cyberkb pack \
+uv run cyberkb pack \
   --run-dir "$WORK_DIR/runs/$RUN_ID" --out-dir "$PACKAGES_DIR" \
   --version "$VERSION" --sources "$SOURCES_TOML"
 
-uv run --directory kb cyberkb validate --package "$PKG_DIR" --full
+uv run cyberkb validate --package "$PKG_DIR" --full
 
-TOKEN="$(uv run --directory kb python -c 'import secrets; print(secrets.token_hex(24))')"
-PORT="$(uv run --directory kb python -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+TOKEN="$(uv run python -c 'import secrets; print(secrets.token_hex(24))')"
+PORT="$(uv run python -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
 
 KB_DATA_DIR="$DATA_DIR" \
 KB_PACKAGE_DIR="$PKG_DIR" \
 KB_PORT="$PORT" \
 KB_AUTH_TOKEN="$TOKEN" \
 SILICONFLOW_API_KEY="$SILICONFLOW_API_KEY" \
-  uv run --directory kb python -m cyberkb serve >"$SERVER_LOG" 2>&1 &
+  uv run python -m cyberkb serve >"$SERVER_LOG" 2>&1 &
 SERVER_PID=$!
 for _ in 1 2 3 4 5 6 7 8 9 10; do
   SERVER_CHILD_PIDS="$(pgrep -P "$SERVER_PID" 2>/dev/null | tr '\n' ' ' || true)"
@@ -240,7 +240,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
   sleep 0.1
 done
 
-if ! HEALTH_JSON="$(uv run --directory kb python - "$PORT" "$VERSION" <<'PY'
+if ! HEALTH_JSON="$(uv run python - "$PORT" "$VERSION" <<'PY'
 import json
 import sys
 import time
@@ -276,7 +276,7 @@ PY
     KB_SMOKE_LOG="$SERVER_LOG" \
     KB_SMOKE_REDACT_TOKEN="$TOKEN" \
     KB_SMOKE_REDACT_KEY="${SILICONFLOW_API_KEY:-}" \
-      uv run --directory kb python - <<'PY' >&2 || true
+      uv run python - <<'PY' >&2 || true
 import os
 import sys
 
@@ -296,7 +296,7 @@ echo "live_smoke: healthz $HEALTH_JSON"
 
 KB_SMOKE_MCP_URL="http://127.0.0.1:$PORT/mcp" \
 KB_SMOKE_TOKEN="$TOKEN" \
-  uv run --directory kb python - <<'PY'
+  uv run python - <<'PY'
 import asyncio
 import json
 import os
