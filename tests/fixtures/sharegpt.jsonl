@@ -1,0 +1,1 @@
+{"conversations": [{"from": "system", "value": "SHAREGPT_SYSTEM_SENTINEL"}, {"from": "human", "value": "How do I test a firewall rule?"}, {"from": "gpt", "value": "Use a temporary allow rule and verify with packet captures."}, {"from": "human", "value": "And what about IPv6?"}, {"from": "gpt", "value": "Mirror the check for IPv6."}]}

@@ -1,0 +1,13 @@
+{
+  "data": [
+    {
+      "id": "row-1",
+      "name": "Row One",
+      "text": "Firewall rules should default to deny.",
+      "tags": ["network", "hardening"],
+      "nested": {"ports": [80, 443]},
+      "instruction": "SHOULD_NOT_APPEAR_IN_BODY",
+      "score": 7.2
+    }
+  ]
+}

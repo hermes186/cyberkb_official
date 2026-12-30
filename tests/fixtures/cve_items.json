@@ -1,0 +1,14 @@
+[
+  {
+    "id": "CVE-2099-12345",
+    "description": "Synthetic CVE used for adapter tests only.",
+    "cvss_score": 9.8,
+    "severity": "critical"
+  },
+  {
+    "id": "advisory-without-cve-id",
+    "description": "Synthetic record without a CVE identifier.",
+    "cvss_score": 5.0,
+    "severity": "medium"
+  }
+]

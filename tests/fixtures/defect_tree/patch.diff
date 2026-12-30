@@ -1,0 +1,5 @@
+--- a/sample.c
++++ b/sample.c
+@@ -1 +1 @@
+-int old_value;
++int fixed_value;

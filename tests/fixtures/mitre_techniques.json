@@ -1,0 +1,18 @@
+[
+  {
+    "id": "T9999.001",
+    "name": "Synthetic Technique One",
+    "description": "Synthetic description one for unit tests only.",
+    "tactics": ["stealth", "persistence"],
+    "platforms": ["Linux", "Windows"],
+    "url": "https://example.invalid/techniques/T9999/001"
+  },
+  {
+    "id": "T9999.002",
+    "name": "Synthetic Technique Two",
+    "description": "Synthetic description two for unit tests only.",
+    "tactics": ["discovery"],
+    "platforms": ["macOS"],
+    "url": "https://example.invalid/techniques/T9999/002"
+  }
+]

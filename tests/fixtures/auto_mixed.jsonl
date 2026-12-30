@@ -1,0 +1,5 @@
+{"messages": [{"role": "system", "content": "SYSTEM_SENTINEL"}, {"role": "user", "content": "USER_QUESTION_SENTINEL"}, {"role": "assistant", "content": "ASSISTANT_ANSWER_SENTINEL"}], "metadata": {"source": "auto-messages-doc"}}
+this line is not valid json at all
+{"conversations": [{"from": "system", "value": "SHAREGPT_SYSTEM_SENTINEL"}, {"from": "human", "value": "SHAREGPT_HUMAN_SENTINEL"}, {"from": "gpt", "value": "SHAREGPT_GPT_SENTINEL"}]}
+{"instruction": "INSTRUCTION_SENTINEL auto", "input": "INPUT_SENTINEL auto", "output": "OUTPUT_SENTINEL auto"}
+{"id": "plain-1", "name": "Plain Record", "tags": ["net", "sec"], "details": {"ports": [80, 443]}}

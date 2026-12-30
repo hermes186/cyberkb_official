@@ -1,0 +1,1 @@
+{"messages": [{"role": "system", "content": "SYSTEM_PROMPT_SENTINEL never embed this sentence."}, {"role": "user", "content": "How should I rotate an exposed API key?"}, {"role": "assistant", "content": "Revoke the key first, then issue a replacement and audit recent usage."}], "metadata": {"source": "synthetic-qa-handbook", "type": "qa", "chunk_id": 7}}
