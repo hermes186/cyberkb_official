@@ -301,6 +301,8 @@ docker run -d --name cyberkb \
 
 The container runs as non-root UID `10001`, exposes port `8080`, and defines a `HEALTHCHECK` against `/healthz`. When installing or rolling back packages with the same image, override `--entrypoint cyberkb` and mount `/data/kb` read-write for the duration of the maintenance command, then restart the server container.
 
+For full production deployment instructions—registry publishing and digest pinning, persistent volume layout, staging transfers, SHA-256 verification, HTTPS reverse proxying (Caddy/Nginx), Docker Compose, upgrades, rollback, and troubleshooting—see the **[Cloud Container Deployment Guide (`deploy/README.md`)](deploy/README.md)**.
+
 ---
 
 ## CLI Command Reference

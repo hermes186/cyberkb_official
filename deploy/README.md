@@ -1,166 +1,316 @@
-# CyberKB — Release, Installation & Operations Manual
+# CyberKB — Cloud Container Deployment Guide
 
-This document covers manual release, installation, rollback, and acceptance verification steps. It **introduces no new server behavior** and is not executed automatically by tests or CI. Replace placeholders (`<owner>`, `<image>`, `<u3-cyberkb>`, `<kb_version>`, `<previous>`, `<commit12>`, `<digest>`, `<bucket>`, `<altare-host>`) with your actual values. Always read credentials from environment variables or a password manager; never embed secrets in CLI arguments, READMEs, scripts, or shell history.
+This guide describes how to build, publish, deploy, upgrade, and roll back **CyberKB** as a single-replica, persistent `linux/amd64` container on any cloud container platform or VPS (Docker, Docker Compose, Fly.io, Railway, Render, ECS/Cloud Run-compatible persistent-volume platforms, Kubernetes, etc.).
 
-> **Execution Mode:** All console actions (Altare App management, U3 multipart uploads, registry authentication) and CLI commands are performed manually by the deployment operator. Confirm and back up before irreversible actions such as pushing images or deleting old packages/staging archives.
+Replace all `<...>` placeholders with your own values. Never commit secrets, tokens, or private URLs to the repository or container images.
 
-## Pre-Deployment Checklist (Verify Manually)
+---
 
-1. **Altare Node & App:** Supports a single-replica, persistent `linux/amd64` Docker App; supports injecting `KB_AUTH_TOKEN`, `SILICONFLOW_API_KEY`, `KB_DATA_DIR=/data/kb`, and optional `KB_PORT=8080`; can mount a persistent volume at `/data/kb`; reachable by ARTEX. Traffic across the public internet must use HTTPS via Altare or a reverse proxy — never send Bearer tokens over plain HTTP.
-2. **Runtime Volume Semantics:** `<u3-cyberkb>/runtime` must be a persistent volume supporting POSIX atomic rename (`os.replace`), `fsync`, and read-only mounting. If U3 only exposes an S3 object API, use it only for `staging/`, not for runtime `/data/kb`.
-3. **Container Image Reference Strategy (pick one before first deploy):**
-   - **Option A (Default):** Private GHCR package `ghcr.io/<owner>/cyberkb`, pushed manually by the operator and pulled by Altare via digest (requires one-time registry pull credentials in Altare).
-   - **Option B (If Altare cannot pull external registries):** Platform Git/source build using repo URL, commit, `Dockerfile`, build context `.`, and platform `linux/amd64`. Record the platform's immutable build version as the image reference.
-4. **U3 Directory Layout:** Pre-create `runtime/` and `staging/` under `<u3-cyberkb>`. Organize staging by `<kb_version>/`.
-
-### Altare App Configuration Example
-
-Environment variables (inject secrets from a password manager / platform secret store):
+## Architecture Overview
 
 ```text
-KB_DATA_DIR=/data/kb
-KB_PORT=8080
-KB_AUTH_TOKEN=<32+ character random token>
-SILICONFLOW_API_KEY=<SiliconFlow API key>
+  [Build Environment / CI / Colab]
+  kb-<version>.tar.zst + .sha256
+        │
+        ▼ (upload to staging directory)
+  [Persistent Volume on Cloud Host]
+  <storage-root>/
+  ├── staging/<version>/     # Incoming verified archives (read-only for maintenance)
+  └── runtime/               # Active packages + current.json pointer (read-only for server)
+        ├── current.json
+        └── packages/<version>/
+        │
+        ├── Maintenance container (--entrypoint cyberkb, runtime mounted rw)
+        │     install-package / activate
+        │
+        └── Service container (cyberkb serve, runtime mounted ro)
+              ├── GET /healthz   (anonymous health check)
+              └── POST /mcp      (Bearer auth, behind HTTPS reverse proxy)
 ```
 
-Read-only mount and port example (adjust field names to match the Altare UI):
+---
+
+## 1. Platform Prerequisites
+
+Before deploying, confirm your cloud host or container platform supports:
+
+1. **Architecture:** `linux/amd64` container runtime.
+2. **Persistent Volume Semantics:** The `runtime/` volume must support POSIX atomic rename (`os.replace`), `fsync`, and read-only mounting.
+   - *Note:* Pure object storage (S3-compatible buckets) is great for `staging/` archive transfers, but should **not** be mounted directly as `runtime/` unless backed by a proper POSIX filesystem.
+3. **Storage Capacity:** Plan enough space for the unpacked active package, an incoming upgrade package, and the compressed staging archive if you keep a previous version for rollback (roughly 3–4× the compressed archive size is a safe rule of thumb). Check with `df -h`.
+4. **Permissions:** The container runs as non-root **UID `10001`**. Ensure the `runtime/` directory is writable by UID `10001` for maintenance commands (or run the maintenance container with an explicit `--user` that owns the volume). Keep the **service container strictly read-only**.
+5. **TLS / HTTPS:** Terminate HTTPS in front of port `8080` via your cloud platform's managed ingress or a reverse proxy (Caddy, Nginx, Traefik, Cloudflare Tunnel, etc.). **Never send Bearer tokens over plain HTTP on a public network.**
+
+---
+
+## 2. Build and Publish the Container Image
+
+### Option A — Push to a Container Registry (Recommended)
+
+Always build from a clean commit and pin deployments by **immutable digest** rather than `:latest`:
+
+```bash
+# Confirm working tree is clean
+git status --porcelain
+
+# Derive a short commit tag
+COMMIT12=$(git rev-parse --short=12 HEAD)
+IMAGE="ghcr.io/<owner>/cyberkb:sha-${COMMIT12}"   # or Docker Hub / ECR / ACR / GCR
+
+# Authenticate without leaking your token into shell history
+printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u <owner> --password-stdin
+
+# Build and push linux/amd64 image
+docker buildx build --platform linux/amd64 -t "$IMAGE" --push .
+
+# Inspect and record the immutable digest
+docker buildx imagetools inspect "$IMAGE"
+```
+
+Use `ghcr.io/<owner>/cyberkb@sha256:<digest>` in your cloud platform config and in all maintenance commands.
+
+### Option B — Platform Source Build
+
+If your cloud provider builds directly from Git, point it to:
+- **Dockerfile path:** `Dockerfile`
+- **Build context:** `.`
+- **Platform:** `linux/amd64`
+
+Record the platform's immutable build ID or commit SHA for repeatable maintenance and rollbacks.
+
+---
+
+## 3. Prepare Storage & Transfer the Index Package
+
+Create the directory layout on your persistent volume:
+
+```bash
+mkdir -p <storage-root>/runtime <storage-root>/staging
+```
+
+### Verify Locally Before Upload
+
+```bash
+cd <packages-dir>
+sha256sum -c kb-<kb_version>.tar.zst.sha256
+ls -lh kb-<kb_version>.tar.zst kb-<kb_version>.tar.zst.sha256
+```
+
+### Upload to Staging
+
+Upload **both** `kb-<kb_version>.tar.zst` and `kb-<kb_version>.tar.zst.sha256` into `<storage-root>/staging/<kb_version>/` using any resumable transfer method:
+
+- **S3-compatible object storage (`rclone`):**
+  ```bash
+  rclone copyto kb-<kb_version>.tar.zst \
+    <remote>:<bucket>/cyberkb/staging/<kb_version>/kb-<kb_version>.tar.zst
+  rclone copyto kb-<kb_version>.tar.zst.sha256 \
+    <remote>:<bucket>/cyberkb/staging/<kb_version>/kb-<kb_version>.tar.zst.sha256
+  rclone ls <remote>:<bucket>/cyberkb/staging/<kb_version>/
+  ```
+- **SSH / SCP / `rsync` to a VPS:**
+  ```bash
+  rsync -avP kb-<kb_version>.tar.zst kb-<kb_version>.tar.zst.sha256 \
+    <user>@<host>:<storage-root>/staging/<kb_version>/
+  ```
+
+### Verify on the Target Host
+
+Always re-check SHA-256 on the target host before installing (never rely solely on object-storage ETags):
+
+```bash
+docker run --rm --platform linux/amd64 --entrypoint sh \
+  --workdir /staging/<kb_version> \
+  -v <storage-root>/staging:/staging:ro \
+  <image-digest> -c 'sha256sum -c kb-<kb_version>.tar.zst.sha256'
+```
+
+---
+
+## 4. Install the Package (Maintenance Container)
+
+Run the **same pinned image** with `--entrypoint cyberkb` and `runtime/` mounted read-write. Run only **one** maintenance container at a time:
+
+```bash
+docker run --rm --platform linux/amd64 \
+  --entrypoint cyberkb \
+  -v <storage-root>/runtime:/data/kb \
+  -v <storage-root>/staging:/staging:ro \
+  <image-digest> \
+  install-package /staging/<kb_version>/kb-<kb_version>.tar.zst \
+  --sha256 /staging/<kb_version>/kb-<kb_version>.tar.zst.sha256 \
+  --data-dir /data/kb
+```
+
+What `install-package` guarantees:
+1. Verifies the tarball SHA-256 digest.
+2. Safely extracts into `runtime/packages/.incoming-*`.
+3. Runs `validate_package(full=True)` (schema, counts, FTS consistency, vector norms, and file SHA-256).
+4. Moves the validated directory to `runtime/packages/<kb_version>`.
+5. Atomically updates `runtime/current.json`.
+
+If any step fails, it exits non-zero, cleans up `.incoming-*`, and leaves `current.json` untouched. Never copy package files directly into `runtime/packages/` or hand-edit `current.json`.
+
+---
+
+## 5. Run the Service Container
+
+### Environment Variables
+
+| Variable | Required | Value |
+| --- | --- | --- |
+| `KB_DATA_DIR` | No (default `/data/kb`) | `/data/kb` |
+| `KB_PORT` | No (default `8080`) | `8080` |
+| `KB_AUTH_TOKEN` | **Yes** | Random secret, length ≥ 32 chars (e.g., `python3 -c 'import secrets; print(secrets.token_hex(24))'`) |
+| `SILICONFLOW_API_KEY` | **Yes** | API key for the default embedding/rerank backend |
+
+### Docker CLI
+
+```bash
+docker run -d --name cyberkb \
+  --restart unless-stopped \
+  --platform linux/amd64 \
+  -p 127.0.0.1:8080:8080 \
+  -e KB_DATA_DIR=/data/kb \
+  -e KB_PORT=8080 \
+  -e KB_AUTH_TOKEN="<KB_AUTH_TOKEN>" \
+  -e SILICONFLOW_API_KEY="<SILICONFLOW_API_KEY>" \
+  -v <storage-root>/runtime:/data/kb:ro \
+  <image-digest>
+```
+
+> Bind to `127.0.0.1:8080:8080` when placing a reverse proxy on the same host so plain HTTP is not exposed publicly.
+
+### Docker Compose Example
 
 ```yaml
-image: ghcr.io/<owner>/cyberkb@sha256:<digest>   # or immutable build ID for Option B
+services:
+  cyberkb:
+    image: ghcr.io/<owner>/cyberkb@sha256:<digest>
+    platform: linux/amd64
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      KB_DATA_DIR: /data/kb
+      KB_PORT: "8080"
+      KB_AUTH_TOKEN: ${KB_AUTH_TOKEN}
+      SILICONFLOW_API_KEY: ${SILICONFLOW_API_KEY}
+    volumes:
+      - <storage-root>/runtime:/data/kb:ro
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+```
+
+### Generic Platform Spec (Managed Cloud Container)
+
+```yaml
+image: ghcr.io/<owner>/cyberkb@sha256:<digest>
 platform: linux/amd64
 replicas: 1
 port: 8080
 env:
   KB_DATA_DIR: /data/kb
   KB_PORT: "8080"
-  KB_AUTH_TOKEN: <KB_AUTH_TOKEN>
-  SILICONFLOW_API_KEY: <SILICONFLOW_API_KEY>
+  KB_AUTH_TOKEN: <from-secret-store>
+  SILICONFLOW_API_KEY: <from-secret-store>
 volumes:
-  - source: <u3-cyberkb>/runtime
+  - source: <storage-root>/runtime
     target: /data/kb
     read_only: true
+health_check_path: /healthz
 ```
 
-Mount **only** `<u3-cyberkb>/runtime` → `/data/kb:ro` on the service container. Never mount `staging/`, Google Drive, or Drive credentials. The image entrypoint is fixed to `cyberkb serve`, runs as UID `10001`, exposes port `8080`, and defines a `HEALTHCHECK` against `/healthz`.
+Never mount `staging/` into the running service container.
 
-## 1. Publishing the Image (`Dockerfile` → Altare)
+---
 
-1. Build only from a clean commit: `git status --porcelain` must be empty. Compute `<commit12>` with `git rev-parse --short=12 HEAD` and tag the image as `sha-<commit12>`. Never overwrite a published tag or deploy `:latest`.
-2. Authenticate manually with the token passed via `--password-stdin`:
-   `printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u <owner> --password-stdin`.
-3. Build and push:
+## 6. Put HTTPS in Front of `/mcp`
 
+Example using **Caddy** (automatic Let's Encrypt TLS):
+
+```caddyfile
+kb.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+Or **Nginx** (TLS terminated with your certificate):
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name kb.example.com;
+
+    ssl_certificate     /etc/ssl/certs/fullchain.pem;
+    ssl_certificate_key /etc/ssl/private/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 60s;
+    }
+}
+```
+
+---
+
+## 7. Verify the Deployment
+
+1. **Health check (anonymous, returns no secrets):**
    ```bash
-   docker buildx build --platform linux/amd64 \
-     -t ghcr.io/<owner>/cyberkb:sha-<commit12> --push .
+   curl -s https://kb.example.com/healthz
+   # Expected: {"status":"ok","kb_version":"<kb_version>","ready":true}
    ```
 
-   Local `docker build` only verifies the build and does not replace this step. Confirm the target repo and tag before pushing.
-4. Inspect and pin the digest: `docker buildx imagetools inspect ghcr.io/<owner>/cyberkb:sha-<commit12>`. Configure Altare with `ghcr.io/<owner>/cyberkb@sha256:<digest>` and log the commit, tag, digest, and timestamp. (For Option B, log the immutable build ID and commit.) Use this exact pinned `<image>` reference for maintenance containers as well.
-5. Verify `/healthz`, the Go contract test, and a live search after starting on Altare. Pushing an image alone does not complete deployment.
-
-## 2. Drive → U3 Index Package Transfer
-
-Transfer only writes `<u3-cyberkb>/staging/<kb_version>/kb-<kb_version>.tar.zst` and its `.sha256` file. It never modifies `runtime/current.json` or `runtime/packages/`.
-
-1. Verify on Drive before leaving Colab (if verification fails, re-run `pack`):
-
+2. **Confirm `/mcp` rejects unauthenticated requests:**
    ```bash
-   cd /content/drive/MyDrive/cyberkb/packages
-   sha256sum -c kb-<kb_version>.tar.zst.sha256
-   ls -lh kb-<kb_version>.tar.zst kb-<kb_version>.tar.zst.sha256
+   curl -i -s -o /dev/null -w "%{http_code}\n" https://kb.example.com/mcp
+   # Expected: 401
    ```
 
-   Record both SHA-256 digests and sizes in the release log.
+3. **Connect your MCP client** to `https://kb.example.com/mcp` with header `Authorization: Bearer <KB_AUTH_TOKEN>`, then verify `tools/list` returns `kb_search`, `kb_get`, `kb_bug`, `kb_list_sources`, and `kb_stats`, and run a sample `kb_stats` and `kb_search` call.
 
-2. **Channel A (S3-compatible U3 endpoint, recommended):** Configure an `rclone` remote named `u3` on Colab from Colab Secrets or a password manager (`chmod 600` on temporary config), then run:
+---
 
-   ```bash
-   rclone copyto /content/drive/MyDrive/cyberkb/packages/kb-<kb_version>.tar.zst \
-     u3:<bucket>/cyberkb/staging/<kb_version>/kb-<kb_version>.tar.zst
-   rclone copyto /content/drive/MyDrive/cyberkb/packages/kb-<kb_version>.tar.zst.sha256 \
-     u3:<bucket>/cyberkb/staging/<kb_version>/kb-<kb_version>.tar.zst.sha256
-   rclone ls u3:<bucket>/cyberkb/staging/<kb_version>/
-   ```
+## 8. Upgrading & Rollback
 
-   Confirm filenames and sizes. Retry failed transfers into the same staging directory without touching `runtime/`.
+### Upgrade to a New Package Version
 
-3. **Channel B (Console/browser upload only):** Download both files to a workstation with free space >= 2x the archive size (~16 GB+), verify SHA-256 locally, and perform a resumable/multipart upload via the Altare U3 console into `staging/<kb_version>/`. Never mount Drive into the running service container or stage files inside `/data/kb`.
+1. Upload the new `kb-<new_version>.tar.zst` and `.sha256` to `<storage-root>/staging/<new_version>/`.
+2. Run the SHA-256 check and `install-package` via the maintenance container (Sections 3–4). The running service container continues serving the previous version during extraction and validation.
+3. Restart the service container to load the updated `current.json` pointer.
+4. Verify `/healthz` reports `<new_version>` and `ready=true`.
 
-4. Always verify SHA-256 on the target host before installing (`install-package` also re-verifies internally):
+### Roll Back to a Previous Version
 
-   ```bash
-   docker run --rm --platform linux/amd64 --entrypoint sh \
-     --workdir /staging/<kb_version> \
-     -v <u3-cyberkb>/staging:/staging:ro \
-     <image> -c 'sha256sum -c kb-<kb_version>.tar.zst.sha256'
-   ```
-
-   If verification fails, re-upload and do not install. Do not substitute object storage ETags for SHA-256 verification.
-
-## 3. U3 Directories, Maintenance Container, and Install / Rollback
-
-**Mount Mapping:**
-
-- **Service container:** `<u3-cyberkb>/runtime` → `/data/kb:ro`; never mount `staging/`, Drive, or Drive credentials. Environment: `KB_DATA_DIR=/data/kb`, `KB_AUTH_TOKEN`, `SILICONFLOW_API_KEY`; port `8080`.
-- **Maintenance container:** Same published image with `--entrypoint cyberkb`; `<u3-cyberkb>/runtime` → `/data/kb` (read-write) and `<u3-cyberkb>/staging` → `/staging:ro`. Run only one maintenance container at a time. The service container can stay running during staging/install because it reads `current.json` at startup, but you **must restart the App** after install or rollback to load the new pointer.
-- **Permissions:** The image runs as UID `10001`. Ensure `runtime/` is writable by UID `10001` (or pass an explicit UID that owns the volume when running the maintenance container). Keep write permissions strictly on the maintenance container; the service container always mounts read-only.
-- **Capacity:** Active version ~10–12 GB, incoming unpacked version ~10–12 GB, staging tar ~5–8 GB. Peak disk usage when retaining the previous version for rollback is ~35–45 GB (~15–20 GB for initial install). Verify with `df -h` before installing. If free space is below 45 GB, manually clean up older `packages/<version>` and installed staging tarballs only after confirming rollback is not needed.
-
-**Install (operator-executed):**
+Keep the previous version directory under `runtime/packages/` until the new release is verified stable. To roll back without copying files or modifying client configs:
 
 ```bash
 docker run --rm --platform linux/amd64 \
   --entrypoint cyberkb \
-  -v <u3-cyberkb>/runtime:/data/kb \
-  -v <u3-cyberkb>/staging:/staging:ro \
-  <image> \
-  install-package /staging/<kb_version>/kb-<kb_version>.tar.zst \
-  --sha256 /staging/<kb_version>/kb-<kb_version>.tar.zst.sha256 \
-  --data-dir /data/kb
+  -v <storage-root>/runtime:/data/kb \
+  <image-digest> \
+  activate --data-dir /data/kb --version <previous-version>
 ```
 
-`install-package` verifies the tarball SHA-256, safely extracts into `runtime/packages/.incoming-*`, runs `validate_package(full=True)`, moves to `runtime/packages/<kb_version>`, and atomically updates `runtime/current.json`. On failure, it exits non-zero, removes `.incoming-*`, and leaves `current.json` untouched. Never copy files manually or hand-edit `current.json`.
+Restart the service container and confirm `/healthz` reports `<previous-version>` and `ready=true`.
 
-Restart the single Altare Docker App, confirm `<base-url>/healthz` reports the new `kb_version` and `ready=true`, run `TestKBCyberKBRemoteMCP`, and execute a real `kb_search`/`kb_get` in ARTEX. No ARTEX MCP URL/token changes are needed.
+### Cleanup
 
-**Rollback (operator-executed):**
+Once a new version is confirmed stable and older versions are no longer needed for rollback, remove obsolete `runtime/packages/<old_version>`, corresponding `staging/<old_version>` archives, and any leftover `.incoming-*` directories.
 
-```bash
-docker run --rm --platform linux/amd64 \
-  --entrypoint cyberkb \
-  -v <u3-cyberkb>/runtime:/data/kb \
-  <image> \
-  activate --data-dir /data/kb --version <previous>
-```
+---
 
-Restart the App, confirm `/healthz` reports `<previous>`, and re-run the Go contract test. `<previous>` must remain in `runtime/packages/`. Do not remove the active or previous version until the new release is stable. Only clean up older packages, staging archives, and leftover `.incoming-*` directories once rollback is no longer required.
+## 9. Troubleshooting Checklist
 
-## Go-Live Sequence & Acceptance Gates
-
-1. **Code Complete & Image Pinned:** `uv run pytest -q` passes; in ARTEX, `go test ./server -run '^(TestCyberKBSkillDeclaresGate|TestShippedSkillsParse)$' -count=1` passes; local `docker build --platform linux/amd64 -t cyberkb:dev .` succeeds; production image is pinned by digest (or Option B immutable build ID).
-2. **Real Small-Scale Acceptance:** At least 1,000 real chunks complete `snapshot → ingest → pack → validate → serve → mcphttp contract test → eval`, recording tokens, latency, and degradation/429 counts (no secrets).
-3. **Pre-Launch Capacity & Checks:** Confirm `linux/amd64` single-replica node, env var injection, read-only runtime mount, and maintenance write permissions. Run `uv run python scripts/bench_vector_search.py --rows 900000 --dim 1024` on target/workstation hardware to verify dense p95 and RSS. Confirm `df -h` shows sufficient space (~35–45 GB recommended for rollback-safe upgrades).
-4. **Full Build:** `cyberkb ingest` runs Pro-first (`Pro/BAAI/bge-m3`, 1M TPM) with automatic fallback to free `BAAI/bge-m3` on 429/5xx/network/quota exhaustion (~7–8 hours; ~30–35 CNY estimated if fully on Pro at 0.07 CNY/1M tokens). Inspect `report.json` (`models_used`, `tokens_by_model`, `cost_cny`).
-5. **Transfer & Target Checksum:** Upload `kb-<kb_version>.tar.zst` and `.sha256` to `staging/<kb_version>/` via Channel A or B and run `sha256sum -c` via the maintenance image. `runtime/current.json` remains unchanged.
-6. **Install, Restart & Verify:** Run `install-package` → restart App → verify `/healthz` → run `TestKBCyberKBRemoteMCP` → verify live `kb_search`/`kb_get` in ARTEX. Roll back via `activate --version <previous>` if needed.
-7. **Post-Launch Monitoring (non-blocking):** Exact Pro TPM ceiling, multi-hour ingest stability, dense latency at 800k–900k chunks on Altare, live provider outage fallback drill, and manual account balance checks in the SiliconFlow console (`/v1/user/info` returns HTTP 410).
-
-## Quick Verification Commands
-
-```bash
-# Anonymous health check (returns no secrets)
-curl -s http://<altare-host>:8080/healthz
-
-# Go MCP contract test (skips if either variable is unset; never prints token on failure)
-ARTEX_KB_URL=http://<altare-host>:8080/mcp \
-ARTEX_KB_TOKEN="<KB_AUTH_TOKEN>" \
-  go test ./mcphttp -run '^TestKBCyberKBRemoteMCP$' -count=1
-
-# Local offline gates
-uv run pytest -q
-go test ./server -run '^(TestCyberKBSkillDeclaresGate|TestShippedSkillsParse)$' -count=1
-```
-
-See [`../README.md`](../README.md#artex-integration--rollback) for ARTEX MCP registration (`POST /api/mcp` or UI), Agent visibility setup, and rollback details.
+- **Container fails to start with exit code `2`:** Check that `KB_AUTH_TOKEN` is at least 32 characters, `SILICONFLOW_API_KEY` is non-empty, and `KB_PORT` is an integer between `1` and `65535`.
+- **`install-package` fails with permission denied:** Confirm `<storage-root>/runtime` is writable by UID `10001`, or pass `--user <uid>:<gid>` to the maintenance container.
+- **`/healthz` still reports the old version:** `current.json` is read at startup — restart the service container after `install-package` or `activate`.
+- **High search latency or memory usage:** Run `uv run python scripts/bench_vector_search.py --rows <chunk_count> --dim 1024` on the target host to profile dense search latency and peak RSS.
